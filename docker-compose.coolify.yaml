@@ -265,6 +265,7 @@ services:
       CODEX_BRIDGE_URL: http://codex-bridge:8787/v1
       CODEX_BRIDGE_TOKEN: ${CODEX_BRIDGE_TOKEN:?}
       CATALOGUE_URL: https://planetelaser.fr/api/products
+      EDITORIAL_BLOG_SERIES_MODE: ${EDITORIAL_BLOG_SERIES_MODE:-publish}
       TRANSCRIPTION_URL: http://transcription:8789
     volumes:
     - editorial-data:/data

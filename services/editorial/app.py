@@ -10,6 +10,7 @@ import requests
 from fastapi import FastAPI, Request, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from blog_series import BlogSeries
 from store import Store, Conflict, now, uid, dumps, PARIS, monday_next
 from generation import Generator, GenerationError, validate_plan, validate_content, safe_sources
 from publisher import Publisher
@@ -20,7 +21,7 @@ from agent import AgentService, BearerGate, build_mcp, INSTRUCTIONS, BOT_PROMPT
 from spacing import calendar_times as read_calendar, reservations, available_slot
 from overview import list_contents, content_detail
 from strategy import Strategy, JOBS as STRATEGY_JOBS
-from public_images import optimized_article, public_image_path
+from public_images import optimized_article, public_image_path, SUPPORTED_DERIVATIVE_SUFFIXES
 
 ROOT=Path(__file__).parent
 store=Store(os.environ.get('EDITORIAL_DATA','/data'))
@@ -118,6 +119,11 @@ async def lifespan(app):
         for target in (work,schedule):
             t=threading.Thread(target=target,daemon=True);t.start();threads.append(t)
         t=threading.Thread(target=work,args=(True,),daemon=True);t.start();threads.append(t)
+        series_mode = os.environ.get('EDITORIAL_BLOG_SERIES_MODE', 'off')
+        if series_mode in ('draft', 'publish'):
+            blog_series = BlogSeries(store, generator)
+            t = threading.Thread(target=blog_series.run, args=(stop, series_mode), daemon=True, name='blog-series')
+            t.start(); threads.append(t)
     async with agent_mcp.session_manager.run():
         try:yield
         finally:stop.set()
@@ -462,11 +468,57 @@ async def media(name:str,request:Request):
     return FileResponse(path)
 
 @app.get('/editorial/public/articles')
-def articles():return {'articles':[optimized_article(article,os.environ.get('PUBLIC_URL','')) for article in store.public_articles()]}
+def articles(view: str = 'full', after: str = '', slug: str = ''):
+    import hashlib
+    base = os.environ.get('PUBLIC_URL', '')
+    if slug:
+        with store.db() as db:
+            row = db.execute('SELECT body FROM published WHERE slug=?', (slug,)).fetchone()
+        return {'articles': [optimized_article(json.loads(row[0]), base)] if row else []}
+    if view == 'full':
+        return {'articles': [optimized_article(article, base) for article in store.public_articles()]}
+    if view != 'index' or len(after) > 512:
+        raise HTTPException(400, 'Invalid article index request')
+
+    # Keyset pagination stays bounded when new articles are published between requests.
+    limit = 200
+    with store.db() as db:
+        rows = db.execute('SELECT slug,body FROM published WHERE slug>? ORDER BY slug LIMIT ?',
+                          (after, limit + 1)).fetchall()
+    summaries = []
+    for _, body in rows[:limit]:
+        article = optimized_article(json.loads(body), base)
+        content = article.pop('content', '')
+        if not content.strip():
+            continue
+        article['readingMinutes'] = max(1, (len(content.split()) + 199) // 200)
+        article['contentHash'] = hashlib.sha256(content.encode('utf-8')).hexdigest()
+        explicit = article.get('catalogProductIds', [])
+        handles = [value for value in explicit if isinstance(value, str) and
+                   re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', value)] if isinstance(explicit, list) else []
+        embeds = re.findall(r'^[ \t]*\[produit:([a-z0-9]+(?:-[a-z0-9]+)*)\][ \t]*\r?$', content, re.M)
+        article['catalogProductIds'] = list(dict.fromkeys([*handles, *embeds]))
+        summaries.append(article)
+    return {'version': 1, 'articles': summaries,
+            'nextCursor': rows[limit - 1][0] if len(rows) > limit else None}
 
 @app.get('/editorial/public/media/{name}')
 def public_media(name:str):
-    path=public_image_path(store.root,name,store.public_articles())
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', name):
+        raise HTTPException(404)
+    suffix = next((s for s in SUPPORTED_DERIVATIVE_SUFFIXES if name.endswith(s)), '')
+    original = name[:-len(suffix)] if suffix else name
+    base = os.environ.get('PUBLIC_URL', '').rstrip('/') + '/editorial/public/media/'
+    image_column = "json_extract(body, '$.imageUrl')"
+    with store.db() as db:
+        # Exact indexed lookup for ordinary local covers. Legacy external/relative
+        # URLs are checked using only the image URL index, never article bodies.
+        covers = db.execute(f'SELECT {image_column} FROM published WHERE {image_column} IN (?,?)',
+                            (base + name, base + original)).fetchall()
+        if not covers and ((store.root / 'media' / original).is_file() or (store.root / 'media' / name).is_file()):
+            covers = db.execute(f'SELECT {image_column} FROM published INDEXED BY published_cover_url '
+                                f'WHERE {image_column} IS NOT NULL').fetchall()
+    path = public_image_path(store.root, name, [{'imageUrl': row[0]} for row in covers])
     if path is None:raise HTTPException(404)
     media_type='image/webp' if path.suffix.lower()=='.webp' else None
     return FileResponse(path,media_type=media_type,headers={'Cache-Control':'public, max-age=3600'})

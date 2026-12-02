@@ -343,3 +343,28 @@ test('location photos are labelled as scenes, never as product variants', () => 
   assert.throws(()=>prepareReferenceImages({reference_images:[{...product,role:'backdrop'}]}),e=>e.code==='invalid_reference_image');
   assert.doesNotMatch(prepareImage({prompt:'x',reference_images:[product]}),/location/);
 });
+
+test('editorial series selects Terra max without changing a normal Codex request', async t => {
+  const calls = [];
+  const { client } = await fixture(t, { runner: async request => {
+    calls.push(request);
+    return { output: output('Article') };
+  } });
+  const result = await client.chat.completions.create({ model: 'codex', editorial_profile: 'series-terra-max', messages });
+  assert.equal(result.model, 'gpt-6.1-terra');
+  assert.equal(result.reasoning_effort, 'max');
+  const args = codexArgs('/tmp/series-test', 'ordinary-model', 'live', calls[0].profile);
+  assert.equal(args[args.indexOf('--model') + 1], 'gpt-6.1-terra');
+  assert.ok(args.includes('model_reasoning_effort="max"'));
+  assert.ok(args.includes('web_search="live"'));
+  const defaults = codexArgs('/tmp/default-test', 'ordinary-model');
+  assert.equal(defaults[defaults.indexOf('--model') + 1], 'ordinary-model');
+  assert.ok(!defaults.some(x => x.includes('reasoning_effort')));
+  const verified = prepare({ editorial_profile: 'series-terra-max-documents', messages });
+  assert.match(verified.prompt, /only the source documents supplied/);
+  const review = codexArgs('/tmp/series-test', 'ordinary-model', 'live', verified.profile);
+  assert.ok(review.includes('web_search="disabled"'));
+  assert.ok(review.includes('model_reasoning_effort="max"') && review.includes('gpt-6.1-terra'));
+  assert.throws(() => prepare({ editorial_profile: 'anything', messages }), /Unknown editorial/);
+  assert.throws(() => prepare({ editorial_profile: 'series-terra-max', messages }, { webSearch: 'disabled' }), /requires live/);
+});

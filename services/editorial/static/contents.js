@@ -17,7 +17,7 @@ const contentFilters = [
   ['all','Tout'],['review','À valider'],['attention','À reprendre'],
   ['scheduled','Programmés'],['progress','En cours'],['published','Publiés'],['blog','Blog'],
 ];
-const sourceLabels = {weekly:'Programme hebdomadaire',on_demand:'À la demande',companion:'Article associé'};
+const sourceLabels = {weekly:'Programme hebdomadaire',on_demand:'À la demande',companion:'Article associé',series:'Série automatique du blog'};
 const templateLabels = {classic:'Classique',minimal:'Plein cadre',raw:'Photo brute',tip_card:'Carte conseil'};
 function applyContentsView(view) {
   const mode=view==='grid'?'grid':'list';

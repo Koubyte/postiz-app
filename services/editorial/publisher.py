@@ -48,13 +48,12 @@ class Publisher:
         # Social posts enter Postiz's calendar as soon as the owner approves.
         # The blog remains private until its due time.
         if item['kind']=='blog' and due>datetime.now(timezone.utc):return
-        if due<datetime.now(timezone.utc)-timedelta(minutes=30):raise Conflict('Créneau dépassé de plus de trente minutes. Choisissez une nouvelle date et validez à nouveau.')
+        automatic_article = item['kind'] == 'blog' and item['week_id'].startswith('series-') and item['approved_by'] == 'blog-series-policy'
+        tolerance = timedelta(days=2) if automatic_article else timedelta(minutes=30)
+        if due < datetime.now(timezone.utc) - tolerance and automatic_article:
+            raise Conflict('Article automatique retardé de plus de deux jours. Vérifiez son actualité avant publication.')
+        if due < datetime.now(timezone.utc) - tolerance:raise Conflict('Créneau dépassé de plus de trente minutes. Choisissez une nouvelle date et validez à nouveau.')
         self.check(item)
-        with self.store.db() as db:
-            current=self.store.item(id,db)
-            if current['status']!='approved' or current['approval_hash']!=item['approval_hash']:return
-            if db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]=='true':return
-            db.execute("UPDATE items SET status='publishing' WHERE id=?",(id,))
         if item['kind']=='blog':
             c=item['content'];base=os.environ['PUBLIC_URL'].rstrip('/')
             body={'slug':c['slug'],'title':c['title'],'excerpt':c['excerpt'],'content':c['markdown'],'category':c['category'],'tags':c.get('tags',[]),'imageUrl':base+'/editorial/public/media/'+item['media']['blog_media'],'imageAlt':c.get('alt',c['title']),'published':True,'createdAt':now(),'updatedAt':now()}
@@ -64,13 +63,24 @@ class Publisher:
                 # Recheck the parent consent in the same transaction as publication.
                 from companion import check_publication
                 current=self.store.item(id,db)
-                if current['status']!='publishing' or current['approval_hash']!=item['approval_hash']:return
+                if current['status']!='approved' or current['approval_hash']!=item['approval_hash']:return
+                if db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]=='true':return
                 check_publication(self.store,db,current)
+                if current['week_id'].startswith('series-'):
+                    from blog_series import article_handles
+                    handles = article_handles(db, id)
+                    if handles:
+                        body['catalogProductIds'] = handles
                 # Only approved content is projected; no research notes or internal state.
                 db.execute('INSERT INTO published VALUES(?,?,?)',(body['slug'],id,dumps(body)))
                 db.execute("UPDATE items SET status='published' WHERE id=?",(id,))
                 self.store.event(db,'Article approuvé publié sur le flux du blog.')
             return
+        with self.store.db() as db:
+            current=self.store.item(id,db)
+            if current['status']!='approved' or current['approval_hash']!=item['approval_hash']:return
+            if db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]=='true':return
+            db.execute("UPDATE items SET status='publishing' WHERE id=?",(id,))
         channels=json.loads(os.environ['POSTIZ_CHANNELS'])
         integrations=self.api('GET','/integrations')
         for channel in ('facebook','instagram'):

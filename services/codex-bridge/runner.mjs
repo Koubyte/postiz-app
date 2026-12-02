@@ -12,8 +12,9 @@ export function webSearchMode(config = process.env) {
   return mode;
 }
 
-export function codexArgs(directory, model, searchMode = 'live') {
-  const mode = webSearchMode({ CODEX_WEB_SEARCH: searchMode });
+export function codexArgs(directory, model, searchMode = 'live', profile) {
+  const mode = profile === 'series-terra-max-documents' ? 'disabled' : webSearchMode({ CODEX_WEB_SEARCH: searchMode });
+  const series = ['series-terra-max', 'series-terra-max-documents'].includes(profile);
   return ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only',
     '--ignore-user-config', '--ignore-rules', '--json', '--color', 'never',
     '-c', 'approval_policy="never"',
@@ -24,10 +25,10 @@ export function codexArgs(directory, model, searchMode = 'live') {
     '-c', 'features.view_image=false', '-c', `web_search="${mode}"`,
     '--output-schema', join(directory, 'schema.json'),
     '--output-last-message', join(directory, 'result.json'),
-    ...(model ? ['--model', model] : []), '-'];
+    ...(series ? ['--model', 'gpt-6.1-terra', '-c', 'model_reasoning_effort="max"'] : (model ? ['--model', model] : [])), '-'];
 }
 
-export async function runCodex({ prompt, schema, signal }, config = process.env) {
+export async function runCodex({ prompt, schema, signal, profile }, config = process.env) {
   const searchMode = webSearchMode(config);
   const directory = await mkdtemp(join(tmpdir(), 'postiz-codex-'));
   try {
@@ -35,12 +36,12 @@ export async function runCodex({ prompt, schema, signal }, config = process.env)
     return await new Promise((resolve, reject) => {
       let buffer = '', usage = {}, failed = false, bytes = 0, timedOut = false;
       // Never inherit Postiz secrets, API keys, bridge token or arbitrary Codex config.
-      const child = spawn(config.CODEX_BIN || '/bridge/node_modules/.bin/codex', codexArgs(directory, config.CODEX_MODEL, searchMode), {
+      const child = spawn(config.CODEX_BIN || '/bridge/node_modules/.bin/codex', codexArgs(directory, config.CODEX_MODEL, searchMode, profile), {
         cwd: directory, detached: true, stdio: ['pipe', 'pipe', 'ignore'],
         env: { PATH: config.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: '/home/node', CODEX_HOME: config.CODEX_HOME || '/home/node/.codex' }
       });
       const stop = () => { if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} } };
-      const timeout = setTimeout(() => { timedOut = true; stop(); }, Number(config.CODEX_TIMEOUT_MS || 180000));
+      const timeout = setTimeout(() => { timedOut = true; stop(); }, (profile ? 600000 : Number(config.CODEX_TIMEOUT_MS || 180000)));
       signal?.addEventListener('abort', stop, { once: true });
       if (signal?.aborted) stop();
       const cleanup = () => { clearTimeout(timeout); signal?.removeEventListener('abort', stop); };

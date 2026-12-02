@@ -194,3 +194,12 @@ def test_incomplete_proposals_are_not_presented(store, monkeypatch):
         proposal(sources='https://maker.example/news/piano'), None,
     ])
     assert watch.generate_watch(store, generator)['ideas'] == []
+
+
+@pytest.mark.parametrize(('time_date', 'expected'), [('2026-11-06', '2026-11-06'), ('2026-11-07', None), ('', None)])
+def test_newsroom_creation_date_requires_matching_visible_time(monkeypatch, time_date, expected):
+    byline = '<time datetime="' + time_date + '">Date de publication</time>' if time_date else ''
+    html = page(extra='<meta name="creation_date" content="2026-11-06T10:00:00+09:00">' + byline)
+    monkeypatch.setattr(watch, 'public_bytes', lambda *_: html)
+    actual = watch._read_source({'url':'https://maker.example/release', 'title':'Communiqué'})
+    assert actual.get('published_at') == expected

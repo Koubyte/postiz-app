@@ -1,4 +1,5 @@
 import hashlib
+import json
 import importlib.util
 from pathlib import Path
 
@@ -25,7 +26,8 @@ def test_published_blog_images_are_webp_cached_and_revocable(tmp_path, monkeypat
         {'slug': 'guide', 'imageUrl': 'https://postiz.example.com/editorial/public/media/approved-blog.png'},
         {'slug': 'native', 'imageUrl': 'https://postiz.example.com/editorial/public/media/native.webp'},
     ]
-    monkeypatch.setattr(module.store, 'public_articles', lambda: published)
+    with module.store.db() as db:
+        db.executemany('INSERT INTO published VALUES(?,?,?)', [(p['slug'], p['slug'], json.dumps(p)) for p in published])
     # The slim production container may not have a WebP mapping in /etc/mime.types.
     import starlette.responses
     monkeypatch.setattr(starlette.responses, 'guess_type', lambda *args: (None, None))
@@ -58,7 +60,8 @@ def test_published_blog_images_are_webp_cached_and_revocable(tmp_path, monkeypat
         assert private.status_code == 401
         assert private.headers['cache-control'] == 'no-store'
 
-        published.clear()
+        with module.store.db() as db:
+            db.execute('DELETE FROM published')
         for suffix in ('.v1.webp', '.v2.webp'):
             revoked = client.get('/editorial/public/media/approved-blog.png' + suffix)
             assert revoked.status_code == 404

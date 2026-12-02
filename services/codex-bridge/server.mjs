@@ -48,7 +48,7 @@ export function createBridge({ token, runner = runCodex, imageRunner = runImage,
         keepalive = setInterval(() => res.write(': waiting\n\n'), 10000);
       }
       release = await acquireText(controller.signal);
-      const result = await runner({ prompt: plan.prompt, schema: plan.schema, signal: controller.signal });
+      const result = await runner({ prompt: plan.prompt, schema: plan.schema, profile: plan.profile, signal: controller.signal });
       if (controller.signal.aborted) return;
       const completion = plan.decode(result.output, result.usage);
       if (!body.stream) return json(200, completion);

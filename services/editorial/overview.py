@@ -59,9 +59,17 @@ def rows(db):
     ''')
 
 
+def article_source(week_id, parent, conversation):
+    if week_id.startswith('series-'):
+        return 'series'
+    if parent:
+        return 'companion'
+    return 'on_demand' if conversation else 'weekly'
+
+
 def summarize(row, current):
     status = row['status']
-    source = 'companion' if row['parent_id'] else 'on_demand' if row['conversation_id'] else 'weekly'
+    source = article_source(row['week_id'], row['parent_id'], row['conversation_id'])
     overdue = False
     # An active companion already has authorization from its parent post, and
     # its actual publication time is chosen by Companion.run after writing.
@@ -147,7 +155,7 @@ def content_detail(store, identifier):
                 brief = None
         item.update(
             conversation_id=row['conversation_id'], week=row['week'],
-            source='companion' if row['parent_id'] else 'on_demand' if row['conversation_id'] else 'weekly',
+            source=article_source(item['week_id'], row['parent_id'], row['conversation_id']),
             schedule_authority='postiz' if item['status'] in {'scheduled', 'managed'} or (item['status'] == 'published' and item['kind'] == 'social') else 'studio',
             brief=brief,
             has_background=bool(item['media'].get('background_media')),

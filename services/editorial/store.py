@@ -67,6 +67,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS plan_changes (id TEXT PRIMARY KEY, week_id TEXT NOT NULL, slot INTEGER NOT NULL, revision INTEGER NOT NULL, instruction TEXT NOT NULL, request_id TEXT, status TEXT NOT NULL, created TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL, message TEXT NOT NULL, actor TEXT);
             CREATE TABLE IF NOT EXISTS published (slug TEXT PRIMARY KEY, item_id TEXT UNIQUE NOT NULL, body TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS published_cover_url ON published(json_extract(body, '$.imageUrl'));
             CREATE TABLE IF NOT EXISTS revisions (item_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, created TEXT NOT NULL, PRIMARY KEY(item_id,revision));
             CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, created TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, role TEXT NOT NULL, body TEXT NOT NULL, attachments TEXT NOT NULL DEFAULT '[]', target TEXT, target_revision INTEGER, status TEXT NOT NULL, proposals TEXT NOT NULL DEFAULT '[]', created TEXT NOT NULL, error TEXT, UNIQUE(conversation_id,id));
