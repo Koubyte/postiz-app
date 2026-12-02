@@ -6,7 +6,7 @@ Le worker consulte le catalogue toutes les heures. Il mémorise les références
 
 Au premier relevé suivant la fin d’une journée sans ajout éligible, il sélectionne deux modèles encore en stock physique à Forbach et jamais traités par la série. Il remplace une sélection épuisée avant rédaction dans la limite des références disponibles. Les jours sont comptés en heure de Paris. Après une interruption de plusieurs jours, il reprend sur l’inventaire courant.
 
-Une veille de nouveautés démarre à l’activation puis tous les deux jours. Les annonces doivent disposer d’une source fabricant datée. Une recherche infructueuse est reprise avec un délai croissant. Au créneau de veille suivant, le nouveau sujet devient prioritaire.
+Une veille de nouveautés démarre à l’activation puis tous les deux jours. Les annonces doivent disposer d’une source fabricant datée. Les pistes vérifiées sont conservées pour le créneau. Après un refus, Terra peut corriger une fois le texte avec les mêmes documents et le soumettre à un nouveau contrôle. Un second refus écarte la piste et déclenche l’examen de la suivante. Une recherche infructueuse est reprise avec un délai croissant. Au créneau de veille suivant, le nouveau sujet devient prioritaire.
 
 La recherche utilise Terra en effort maximal avec accès au Web. La rédaction et le contrôle indépendant relisent les sources téléchargées. La validation porte sur les affirmations factuelles, l’identité du fabricant, le modèle et la portée des conclusions. Les guides documentaires citent leurs sources et pointent vers le catalogue. Le prix et le stock de la carte produit proviennent de la boutique au moment de la consultation.
 

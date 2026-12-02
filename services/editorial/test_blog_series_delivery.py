@@ -100,3 +100,36 @@ def test_stock_replaced_if_product_sold_before_writing(monkeypatch, tmp_path):
     with store.db() as db:
         assert db.execute("SELECT status FROM series_jobs WHERE family=?", (key,)).fetchone()[0] == 'skipped'
         assert db.execute("SELECT count(*) FROM series_jobs WHERE kind='stock' AND status='pending'").fetchone()[0] == 2
+
+
+def test_persistent_rejection_tries_second_verified_announcement_without_rediscovery(monkeypatch, tmp_path):
+    store, bs = setup_series(monkeypatch, tmp_path)
+    groups = bs.scan([product('a')], date(2026, 12, 1))
+    seen = []
+    calls = []
+
+    def discover(_):
+        calls.append(True)
+        return [{'kind': 'news', 'title': title,
+                 'sources': [{'url': 'https://fabricant.example/' + title, 'published_at': '2026-12-01'}]}
+                for title in ('premiere', 'deuxieme')]
+
+    def write(_, idea):
+        seen.append(idea['title'])
+        if idea['title'] == 'premiere':
+            raise series_writer.SeriesArticleRejected('Des détails restent non documentés.')
+        return validated('nouveaute-verifiee')
+
+    monkeypatch.setattr(series_writer, 'discover_news', discover)
+    monkeypatch.setattr(series_writer, 'write_series_news', write)
+    assert bs.process(groups, 'publish') and store.public_articles() == []
+    with store.db() as db:
+        assert db.execute('SELECT rejected FROM series_news_candidates WHERE position=0').fetchone()[0] == 1
+        db.execute("UPDATE series_jobs SET retry_at=0 WHERE kind='news'")
+    resumed = BlogSeries(store, None)
+    assert resumed.process(groups, 'publish')
+    assert seen == ['premiere','deuxieme'] and len(calls) == 1
+    with store.db() as db:
+        item = db.execute("SELECT item_id FROM series_jobs WHERE kind='news'").fetchone()[0]
+    Publisher(store, None).deliver(item)
+    assert store.public_articles()[0]['slug'] == 'nouveaute-verifiee'

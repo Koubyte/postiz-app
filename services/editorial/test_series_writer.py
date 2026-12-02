@@ -113,3 +113,70 @@ def test_news_series_searches_live_then_summarizes_the_fetched_pages(monkeypatch
     monkeypatch.setattr(watch, '_read_source', lambda _: dict(PAGE, published_at=datetime.now(timezone.utc).date().isoformat()))
     ideas = series.discover_news(SimpleNamespace(store=store, ask=ask))
     assert ideas and modes == [False, True]
+
+
+@pytest.mark.parametrize('second_pass', ['approved', 'rejected', 'offline'])
+def test_one_private_revision_and_full_independent_review(monkeypatch, second_pass):
+    original = writer(monkeypatch, dated=True)
+    fetch = series._read_source
+    calls, reads = [], []
+    def fetched(candidate):
+        reads.append(candidate['url'])
+        return fetch(candidate)
+    monkeypatch.setattr(series, '_read_source', fetched)
+    feedback = 'Retirer la mention non sourcée du piano droit.'
+    approved = 'Les documents décrivent le clavier.'
+    def ask(prompt, **options):
+        assert options == {'series': True, 'documents_only': True}
+        if 'Corrige UNE FOIS' in prompt:
+            calls.append('correction')
+            assert feedback in prompt and 'piano droit' in prompt and EXCERPT in prompt
+            revised = dict(original.ask(prompt, **options))
+            revised['markdown'] += '\n\n' + approved
+            return revised
+        if prompt.startswith('Vérifie indépendamment'):
+            calls.append('contrôle')
+            if calls.count('contrôle') == 2:
+                assert approved in prompt and feedback not in prompt
+                if second_pass == 'offline':
+                    raise GenerationError('Accès temporairement indisponible')
+            verdict = dict.fromkeys(series.CHECKS, True)
+            if calls.count('contrôle') == 1 or second_pass == 'rejected':
+                verdict.update(all_claims_supported=False, reason=feedback)
+            return verdict
+        calls.append('rédaction')
+        draft = original.ask(prompt, **options)
+        return dict(draft, markdown=draft['markdown']+'\n\nLe piano droit.')
+    agent = SimpleNamespace(ask=ask)
+    if second_pass == 'approved':
+        result = series.write_series_news(agent, IDEA, [])
+        assert approved in result['markdown'] and feedback not in dumps(result) and 'piano droit' not in result['markdown']
+    elif second_pass == 'rejected':
+        with pytest.raises(series.SeriesArticleRejected) as rejected:
+            series.write_series_news(agent, IDEA, [])
+        assert feedback in rejected.value.feedback and feedback not in str(rejected.value)
+    else:
+        with pytest.raises(GenerationError) as offline:
+            series.write_series_news(agent, IDEA, [])
+        assert not isinstance(offline.value, series.SeriesArticleRejected)
+    assert calls == ['rédaction','contrôle','correction','contrôle'] and reads == [SOURCE]
+
+
+def test_rewrite_of_unmatched_quote_still_requires_independent_review(monkeypatch):
+    agent = writer(monkeypatch, dated=True)
+    original = agent.ask
+    calls = []
+    def ask(prompt, **options):
+        answer = original(prompt, **options)
+        if 'Corrige UNE FOIS' in prompt:
+            calls.append('correction')
+            assert 'justificatif' in prompt
+        elif prompt.startswith('Vérifie indépendamment'):
+            calls.append('contrôle')
+        else:
+            calls.append('rédaction')
+            answer = dict(answer, evidence=[{'url':SOURCE,'quote':'Un extrait jamais publié.'}])
+        return answer
+    agent.ask = ask
+    assert series.write_series_news(agent, IDEA, [])['sources'][0]['url'] == SOURCE
+    assert calls == ['rédaction','correction','contrôle']

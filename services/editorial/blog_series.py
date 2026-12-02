@@ -62,6 +62,8 @@ class BlogSeries:
                     day TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
                     retry_at REAL NOT NULL DEFAULT 0, item_id TEXT, issue TEXT);
                 CREATE TABLE IF NOT EXISTS series_news_sources (url TEXT PRIMARY KEY, job_key TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS series_news_candidates (job_key TEXT NOT NULL, position INTEGER NOT NULL,
+                    idea TEXT NOT NULL, rejected INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(job_key, position));
                 CREATE TABLE IF NOT EXISTS series_handles (handle TEXT PRIMARY KEY, family TEXT, active INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS series_family_handles ON series_handles(family, active, handle);
                 CREATE TABLE IF NOT EXISTS series_family_labels (label TEXT PRIMARY KEY, family TEXT NOT NULL);
@@ -175,24 +177,48 @@ class BlogSeries:
         db.executemany("INSERT INTO series_jobs(key,kind,family,day) VALUES(?,'stock',?,?)",
                        [('model:' + f, f, day) for f in pool[:count]])
 
+    def _news_candidate(self, job_key):
+        from generation import GenerationError
+        from series_writer import discover_news
+
+        with self.store.db() as db:
+            cached = db.execute('SELECT position,idea FROM series_news_candidates WHERE job_key=? AND rejected=0 '
+                                'ORDER BY position LIMIT 1', (job_key,)).fetchone()
+            if cached:
+                return cached['position'], json.loads(cached['idea'])
+            used = {r[0] for r in db.execute('SELECT url FROM series_news_sources')}
+            rejected = set()
+            for row in db.execute('SELECT idea FROM series_news_candidates WHERE job_key=?', (job_key,)):
+                rejected.update(s['url'] for s in json.loads(row[0])['sources'])
+        ideas = []
+        for idea in discover_news(self.generator):
+            sources = idea.get('sources') or []
+            if (idea.get('kind') == 'news' and any(s.get('published_at') for s in sources)
+                    and not ((used | rejected) & {s['url'] for s in sources})):
+                ideas.append(idea)
+        if not ideas:
+            raise GenerationError('Aucune annonce inédite vérifiée.')
+        with self.store.db() as db:
+            start = db.execute('SELECT COALESCE(MAX(position)+1,0) FROM series_news_candidates WHERE job_key=?',
+                               (job_key,)).fetchone()[0]
+            db.executemany('INSERT INTO series_news_candidates(job_key,position,idea) VALUES(?,?,?)',
+                           [(job_key, start + pos, dumps(idea)) for pos, idea in enumerate(ideas)])
+        return start, ideas[0]
+
     def process(self, groups, mode):
         from generation import GenerationError
-        from series_writer import discover_news, write_series_news, write_series_product
+        from series_writer import SeriesArticleRejected, write_series_news, write_series_product
         with self.store.db() as db:
             job = db.execute("SELECT * FROM series_jobs WHERE status='pending' AND retry_at<=? ORDER BY CASE kind WHEN 'news' THEN 0 ELSE 1 END, day, rowid LIMIT 1", (time.time(),)).fetchone()
             if not job:
                 return False
-            sources = {r[0] for r in db.execute('SELECT url FROM series_news_sources')}
         key = job['key']
+        position = None
         try:
             news_urls = []
             product = groups.get(job['family'])
             if job['kind'] == 'news':
-                ideas = discover_news(self.generator)
-                fresh = [idea for idea in ideas if idea.get('kind') == 'news' and any(s.get('published_at') for s in idea.get('sources', [])) and not any(s['url'] in sources for s in idea['sources'])]
-                if not fresh:
-                    raise GenerationError('Aucune annonce inédite vérifiée.')
-                idea = fresh[0]
+                position, idea = self._news_candidate(key)
                 news_urls = [s['url'] for s in idea['sources']]
                 content = write_series_news(self.generator, idea)
             else:
@@ -209,6 +235,11 @@ class BlogSeries:
             delay = min(86400, 3600 * 2 ** min(job['attempts'], 5))
             reason = str(exc)[:240] if isinstance(exc, GenerationError) else type(exc).__name__
             with self.store.db() as db:
+                if position is not None and isinstance(exc, SeriesArticleRejected):
+                    db.execute('UPDATE series_news_candidates SET rejected=1 WHERE job_key=? AND position=?',
+                               (key, position))
+                    if db.execute('SELECT 1 FROM series_news_candidates WHERE job_key=? AND rejected=0', (key,)).fetchone():
+                        delay = 15
                 replace = job['kind'] == 'stock' and (not product or not product['available'] or job['attempts'] >= 2)
                 db.execute('UPDATE series_jobs SET status=?,attempts=attempts+1,retry_at=?,issue=? WHERE key=?',
                            ('skipped' if replace else 'pending', time.time() + delay, reason, key))
