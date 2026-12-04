@@ -51,7 +51,7 @@ const copilotCors = () => ({
 
 const createTextAdapter = () => {
   const adapter = new OpenAIAdapter({
-    model: usesCodex() ? 'codex' : 'gpt-4.1',
+    model: usesCodex() ? 'codex' : 'gpt-6.2-sol',
     openai: createTextClient(),
     disableParallelToolCalls: usesCodex(),
   });

@@ -9,6 +9,7 @@ import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import { setCookie } from '@gitroom/frontend/components/layout/layout.context';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
+import { fromUtc } from '@gitroom/frontend/components/layout/set.timezone';
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { Button } from '@gitroom/react/form/button';
@@ -25,6 +26,7 @@ interface Charge {
   status: string;
   refunded: boolean;
   amount_refunded: number;
+  disputed: boolean;
   description: string | null;
   receipt_url: string | null;
   invoice_pdf: string | null;
@@ -328,6 +330,7 @@ const ChargesModal: FC<{ close: () => void }> = ({ close }) => {
   const t = useT();
   const { openModal } = useModals();
   const { data: charges, mutate } = useCharges();
+  const toast = useToaster();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [refunding, setRefunding] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -370,10 +373,18 @@ const ChargesModal: FC<{ close: () => void }> = ({ close }) => {
     }
     setRefunding(true);
     try {
-      await fetch('/billing/refund-charges', {
+      const response = await fetch('/billing/refund-charges', {
         method: 'POST',
         body: JSON.stringify({ chargeIds: Array.from(selected) }),
       });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok || json.failed?.length) {
+        toast.show(
+          json.reason ||
+            t('refund_charges_failed', 'Could not refund the selected charges'),
+          'warning'
+        );
+      }
       setSelected(new Set());
       await mutate();
     } finally {
@@ -430,12 +441,22 @@ const ChargesModal: FC<{ close: () => void }> = ({ close }) => {
                 <tr
                   key={charge.id}
                   className="border-b border-newTableBorder hover:bg-tableBorder cursor-pointer"
-                  onClick={() => !charge.refunded && toggleCharge(charge.id)}
+                  onClick={() =>
+                    charge.disputed
+                      ? toast.show(
+                          t(
+                            'charge_disputed_no_refund',
+                            'This charge was disputed and thus cannot be refunded'
+                          ),
+                          'warning'
+                        )
+                      : !charge.refunded && toggleCharge(charge.id)
+                  }
                 >
                   <td className="p-[8px]">
                     <div
                       className={`w-[20px] h-[20px] rounded-[4px] border-2 flex items-center justify-center ${
-                        charge.refunded
+                        charge.refunded || charge.disputed
                           ? 'border-newTextColor/20 opacity-40'
                           : selected.has(charge.id)
                           ? 'bg-forth border-forth'
@@ -470,6 +491,10 @@ const ChargesModal: FC<{ close: () => void }> = ({ close }) => {
                     {charge.refunded ? (
                       <span className="text-red-400">
                         {t('refunded', 'Refunded')}
+                      </span>
+                    ) : charge.disputed ? (
+                      <span className="text-red-400">
+                        {t('disputed', 'Disputed')}
                       </span>
                     ) : (
                       <span className="text-green-400">
@@ -799,6 +824,248 @@ const AddTeamMember = () => {
   );
 };
 
+const useImpersonatedCredits = (
+  type: 'ai_images' | 'ai_videos' | 'clipping_minutes'
+) => {
+  const fetch = useFetch();
+  return useSWR<{ credits: number }>(
+    `/copilot/credits?type=${type}`,
+    async () => {
+      return (await fetch(`/copilot/credits?type=${type}`)).json();
+    },
+    {
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      revalidateIfStale: false,
+    }
+  );
+};
+
+const useGrantedCredits = () => {
+  const fetch = useFetch();
+  return useSWR<{
+    ai_images: number;
+    ai_videos: number;
+    clipping_minutes: number;
+    periodStart: string | null;
+  }>(
+    '/billing/granted-credits',
+    async () => {
+      return (await fetch('/billing/granted-credits')).json();
+    },
+    {
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      revalidateIfStale: false,
+    }
+  );
+};
+
+const GrantCreditsModal: FC = () => {
+  const fetch = useFetch();
+  const toast = useToaster();
+  const t = useT();
+  const user = useUser();
+  const { data: images, mutate: mutateImages } =
+    useImpersonatedCredits('ai_images');
+  const { data: videos, mutate: mutateVideos } =
+    useImpersonatedCredits('ai_videos');
+  const { data: clipping, mutate: mutateClipping } =
+    useImpersonatedCredits('clipping_minutes');
+  const { data: granted, mutate: mutateGranted } = useGrantedCredits();
+  const [addImages, setAddImages] = useState('0');
+  const [addVideos, setAddVideos] = useState('0');
+  const [addClipping, setAddClipping] = useState('0');
+  const [saving, setSaving] = useState(false);
+
+  const tier = pricing[user?.tier?.current || 'FREE'];
+  const toCount = (value: string) => Math.max(parseInt(value, 10) || 0, 0);
+
+  const submit = useCallback(async () => {
+    setSaving(true);
+    try {
+      const response = await fetch('/billing/grant-credits', {
+        method: 'POST',
+        body: JSON.stringify({
+          ai_images: toCount(addImages),
+          ai_videos: toCount(addVideos),
+          clipping_minutes: toCount(addClipping),
+        }),
+      });
+      if (!response.ok) {
+        toast.show(
+          (await response.json()).message ||
+            t('could_not_grant_credits', 'Could not add the credits'),
+          'warning'
+        );
+        return;
+      }
+      toast.show(t('credits_granted', 'Credits added'));
+      setAddImages('0');
+      setAddVideos('0');
+      setAddClipping('0');
+      await Promise.all([
+        mutateImages(),
+        mutateVideos(),
+        mutateClipping(),
+        mutateGranted(),
+      ]);
+    } finally {
+      setSaving(false);
+    }
+  }, [addImages, addVideos, addClipping]);
+
+  const columns = [
+    {
+      label: t('billing_ai_images', 'AI images'),
+      left: images?.credits,
+      total: tier?.image_generation_count,
+      inputLabel: t('add_image_credits', 'Add image credits'),
+      name: 'ai_images',
+      value: addImages,
+      setValue: setAddImages,
+    },
+    {
+      label: t('billing_ai_videos', 'AI videos'),
+      left: videos?.credits,
+      total: tier?.generate_videos,
+      inputLabel: t('add_video_credits', 'Add video credits'),
+      name: 'ai_videos',
+      value: addVideos,
+      setValue: setAddVideos,
+    },
+    {
+      label: t('billing_clipping_minutes', 'Clipping minutes'),
+      left: clipping?.credits,
+      total: tier?.clipping_minutes,
+      inputLabel: t('add_clipping_minutes', 'Add clipping minutes'),
+      name: 'clipping_minutes',
+      value: addClipping,
+      setValue: setAddClipping,
+    },
+  ];
+
+  return (
+    <div className="flex flex-col gap-[16px] min-w-[560px]">
+      <div className="flex gap-[8px]">
+        {columns.map((p) => (
+          <div
+            key={p.name}
+            className="flex-1 flex flex-col gap-[2px] rounded-[8px] border border-newTableBorder px-[16px] py-[10px]"
+          >
+            <div className="text-[12px] text-textItemBlur">{p.label}</div>
+            <div className="text-[16px] font-[600]">
+              {typeof p.left === 'number' ? Math.max(p.left, 0) : '-'}
+              <span className="text-[14px] font-[400] text-textItemBlur">
+                {' / '}
+                {p.total ?? 0}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-col gap-[4px] text-[14px]">
+        <div>
+          {t('current_period_started_on', 'Current period started on:')}{' '}
+          <span className="font-[600]">
+            {granted?.periodStart
+              ? fromUtc(granted.periodStart).format('D MMM, YYYY')
+              : '-'}
+          </span>
+        </div>
+        <div>
+          {t('granted_image_credits', 'Image credits granted this period:')}{' '}
+          <span className="font-[600]">{granted?.ai_images ?? '-'}</span>
+        </div>
+        <div>
+          {t('granted_video_credits', 'Video credits granted this period:')}{' '}
+          <span className="font-[600]">{granted?.ai_videos ?? '-'}</span>
+        </div>
+        <div>
+          {t(
+            'granted_clipping_minutes',
+            'Clipping minutes granted this period:'
+          )}{' '}
+          <span className="font-[600]">
+            {granted?.clipping_minutes ?? '-'}
+          </span>
+        </div>
+      </div>
+      <div className="flex gap-[8px]">
+        {columns.map((p) => (
+          <div key={p.name} className="flex-1">
+            <Input
+              label={p.inputLabel}
+              name={p.name}
+              type="number"
+              min={0}
+              disableForm={true}
+              value={p.value}
+              onChange={(e) => p.setValue(e.target.value)}
+            />
+          </div>
+        ))}
+      </div>
+      <Button
+        onClick={submit}
+        loading={saving}
+        disabled={columns.every((p) => !toCount(p.value))}
+        className="rounded-[4px]"
+      >
+        {t('add_credits', 'Add Credits')}
+      </Button>
+    </div>
+  );
+};
+
+const GrantCredits = () => {
+  const { openModal } = useModals();
+  const t = useT();
+
+  const handleClick = useCallback(() => {
+    openModal({
+      title: (
+        <div className="flex items-center gap-[8px]">
+          {t('ai_credits', 'AI Credits')}
+          <div
+            data-tooltip-id="tooltip"
+            data-tooltip-content={t(
+              'granted_credits_one_off',
+              'Granted credits are one-off: they count only in the current billing period.\nWhatever is unused stops counting when the next period starts, and only the plan credits renew.'
+            )}
+            className="cursor-help text-textItemBlur"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <path d="M12 16v-4M12 8h.01" />
+            </svg>
+          </div>
+        </div>
+      ),
+      children: () => <GrantCreditsModal />,
+    });
+  }, []);
+
+  return (
+    <div
+      className="px-[10px] rounded-[4px] bg-blue-600 text-white cursor-pointer whitespace-nowrap"
+      onClick={handleClick}
+    >
+      {t('ai_credits', 'AI Credits')}
+    </div>
+  );
+};
+
 const ViewErrors = () => {
   const t = useT();
   const handleClick = useCallback(() => {
@@ -1096,6 +1363,7 @@ export const Impersonate = () => {
                 {user?.tier?.current === 'FREE' && <Subscription />}
                 {user?.tier?.team_members && <AddTeamMember />}
                 {billingEnabled && <ManageBilling />}
+                {billingEnabled && <GrantCredits />}
                 <SwitchUser />
               </div>
             ) : (

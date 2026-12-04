@@ -1,6 +1,7 @@
 import {
   IsDefined,
   IsEmail,
+  IsIn,
   IsString,
   MaxLength,
   MinLength,
@@ -16,7 +17,15 @@ export class CreateOrgUserDto {
   @ValidateIf((o) => !o.providerToken)
   password: string;
 
-  @IsString()
+  @IsIn([
+    'LOCAL',
+    'GITHUB',
+    'GOOGLE',
+    'APPLE',
+    'FARCASTER',
+    'WALLET',
+    'GENERIC',
+  ])
   @IsDefined()
   provider: Provider;
 
@@ -37,4 +46,8 @@ export class CreateOrgUserDto {
   company: string;
 
   datafast_visitor_id: string;
+
+  // Click ids of attribution tools (LeadJourney, ...) by the URL parameter
+  // the app kept them from, checked by AttributionService
+  attribution?: Record<string, string>;
 }

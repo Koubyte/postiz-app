@@ -6,7 +6,9 @@ import {
   Param,
   Post,
   UseFilters,
+  UseGuards,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { ConnectIntegrationDto } from '@gitroom/nestjs-libraries/dtos/integrations/connect.integration.dto';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
@@ -24,6 +26,8 @@ import {
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
+import { ThrottlerRealIpGuard } from '@gitroom/nestjs-libraries/throttler/throttler.provider';
+import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -32,7 +36,8 @@ export class NoAuthIntegrationsController {
     private _integrationManager: IntegrationManager,
     private _integrationService: IntegrationService,
     private _refreshIntegrationService: RefreshIntegrationService,
-    private _organizationService: OrganizationService
+    private _organizationService: OrganizationService,
+    private _permissionsService: PermissionsService
   ) {}
 
   @Get('/')
@@ -98,6 +103,9 @@ export class NoAuthIntegrationsController {
       await ioRedis.del(`onboarding:${body.state}`);
     }
 
+    // the login that did a reconnect, the channel's root moves to it
+    let reconnectedBy: string | undefined;
+
     const {
       error,
       accessToken,
@@ -108,6 +116,7 @@ export class NoAuthIntegrationsController {
       picture,
       username,
       additionalSettings,
+      scopes,
       // eslint-disable-next-line no-async-promise-executor
     } = await new Promise<AuthTokenDetails>(async (res) => {
       try {
@@ -140,6 +149,7 @@ export class NoAuthIntegrationsController {
               refresh,
               auth.accessToken
             );
+            reconnectedBy = auth.id ? String(auth.id) : undefined;
             // keep the fresh refresh token and expiration from the new
             // authentication, otherwise the stored refresh token is wiped and
             // the channel breaks again as soon as the access token expires
@@ -147,6 +157,7 @@ export class NoAuthIntegrationsController {
               ...newAuth,
               refreshToken: auth.refreshToken,
               expiresIn: auth.expiresIn,
+              scopes: auth.scopes,
             });
           } catch (err: any) {
             return res({
@@ -216,6 +227,33 @@ export class NoAuthIntegrationsController {
       throw new HttpException('', 412);
     }
 
+    // Fetch pages if this is a two-step provider and not a refresh. Runs before
+    // the channel is saved, so a failed fetch never leaves a channel behind
+    let pages: any[] = [];
+    if (integrationProvider.isBetweenSteps && !refresh) {
+      try {
+        // Check which method the provider uses (pages or companies)
+        const fetchMethod =
+          'pages' in integrationProvider
+            ? 'pages'
+            : 'companies' in integrationProvider
+            ? 'companies'
+            : null;
+
+        if (fetchMethod) {
+          // @ts-ignore - dynamic method call
+          pages = await integrationProvider[fetchMethod](accessToken);
+        }
+      } catch (err) {
+        console.log('Failed to fetch pages:', err);
+        throw new NotEnoughScopes(
+          err instanceof NotEnoughScopes
+            ? err.message
+            : 'We could not load the pages or accounts of this channel right now, please try connecting it again in a few minutes'
+        );
+      }
+    }
+
     if (refresh && String(id) !== String(refresh)) {
       // A reconnect that returns a different id is either the wrong account or
       // a channel migrating to another provider (MIGRATE_PROVIDERS) - the two
@@ -238,6 +276,27 @@ export class NoAuthIntegrationsController {
         integration,
         { id: String(id), username }
       );
+    }
+
+    // The guard skips this route (no org on the request), and the plan was
+    // checked when the auth URL was made, up to an hour ago
+    if (
+      !(await this._integrationService.getIntegrationByInternalId(
+        org.id,
+        String(id)
+      ))
+    ) {
+      const ability = await this._permissionsService.check(
+        org.id,
+        org.createdAt,
+        'USER',
+        [[AuthorizationActions.Create, Sections.CHANNEL]]
+      );
+      if (!ability.can(AuthorizationActions.Create, Sections.CHANNEL)) {
+        throw new NotEnoughScopes(
+          'This Postiz workspace reached the channel limit of its plan, it has to be upgraded before another channel can be added'
+        );
+      }
     }
 
     const createUpdate =
@@ -267,35 +326,29 @@ export class NoAuthIntegrationsController {
           ? AuthService.fixedEncryption(
               Buffer.from(body.code, 'base64').toString()
             )
-          : undefined
+          : undefined,
+        // a oneTimeToken provider shares its tokens by root, so every connect
+        // states it: the login that reconnected, or the id it connected with
+        // (its login) when there was no page to reconnect
+        reconnectedBy ||
+          (integrationProvider.oneTimeToken &&
+          !(refresh && integrationProvider.reConnect)
+            ? String(id)
+            : undefined)
       );
+
+    // lets the dashboard ask for a reconnect when a feature needs more
+    if (scopes) {
+      await this._integrationService
+        .saveScopes(org.id, createUpdate.id, scopes)
+        .catch(() => {});
+    }
 
     this._refreshIntegrationService
       .startRefreshWorkflow(org.id, createUpdate.id, integrationProvider)
       .catch((err) => {
         console.log(err);
       });
-
-    // Fetch pages if this is a two-step provider and not a refresh
-    let pages: any[] = [];
-    if (integrationProvider.isBetweenSteps && !refresh) {
-      try {
-        // Check which method the provider uses (pages or companies)
-        const fetchMethod =
-          'pages' in integrationProvider
-            ? 'pages'
-            : 'companies' in integrationProvider
-            ? 'companies'
-            : null;
-
-        if (fetchMethod) {
-          // @ts-ignore - dynamic method call
-          pages = await integrationProvider[fetchMethod](accessToken);
-        }
-      } catch (err) {
-        console.log('Failed to fetch pages:', err);
-      }
-    }
 
     const webhookUrl = await ioRedis.get(`webhookUrl:${body.state}`);
     if (webhookUrl) {
@@ -365,6 +418,46 @@ export class NoAuthIntegrationsController {
     return this._integrationService.saveProviderPage(org.id, id, body);
   }
 
+  // The page of a connect link (POST /public/v1/integrations/connect), the
+  // person who opens it may have no Postiz account
+  @Get('/public/connect/:token')
+  getConnectLink(@Param('token') token: string) {
+    return this._integrationService.getConnectLink(token);
+  }
+
+  // Capped per IP, since every attempt asks the platform for a new auth URL
+  @UseGuards(ThrottlerRealIpGuard)
+  @Throttle({ default: { limit: 30, ttl: 3600000 } })
+  @Post('/public/connect/:token')
+  async startConnectLink(@Param('token') token: string) {
+    // There is no org on the request for @CheckPolicies, and the link can be
+    // older than the last channel the plan allows (or come from the MCP)
+    const org = await this._organizationService.getOrgById(
+      await this._integrationService.getConnectLinkOrganization(token)
+    );
+    if (!org || org.deletedAt) {
+      throw new HttpException(
+        'This connection link expired, please ask for a new one',
+        404
+      );
+    }
+
+    const ability = await this._permissionsService.check(
+      org.id,
+      org.createdAt,
+      'USER',
+      [[AuthorizationActions.Create, Sections.CHANNEL]]
+    );
+    if (!ability.can(AuthorizationActions.Create, Sections.CHANNEL)) {
+      throw new HttpException(
+        'This Postiz workspace reached the channel limit of its plan, it has to be upgraded before another channel can be added',
+        400
+      );
+    }
+
+    return this._integrationService.startConnectLink(token);
+  }
+
   @Post('/extension-refresh')
   async extensionRefreshCookies(
     @Body() body: { jwt: string; cookies: string }
@@ -377,7 +470,18 @@ export class NoAuthIntegrationsController {
     }
 
     const { integrationId, organizationId, internalId, provider } = payload;
-    if (!integrationId || !organizationId || !internalId || !provider) {
+    if (
+      !integrationId ||
+      typeof integrationId !== 'string' ||
+      !organizationId ||
+      typeof organizationId !== 'string' ||
+      !internalId ||
+      typeof internalId !== 'string' ||
+      !provider ||
+      typeof provider !== 'string' ||
+      'timeLimit' in payload || // team invite token
+      'expires' in payload // password reset token
+    ) {
       throw new HttpException('Invalid token payload', 400);
     }
 
@@ -385,7 +489,11 @@ export class NoAuthIntegrationsController {
       organizationId,
       integrationId
     );
-    if (!integration || integration.internalId !== internalId) {
+    if (
+      !integration ||
+      integration.internalId !== internalId ||
+      integration.providerIdentifier !== provider
+    ) {
       throw new HttpException('Integration not found', 404);
     }
 
@@ -428,8 +536,10 @@ export class NoAuthIntegrationsController {
       false,
       undefined,
       undefined,
-      AuthService.signJWT(
-        JSON.parse(Buffer.from(body.cookies, 'base64').toString())
+      // stored encrypted like connectSocialMedia does, never signed: the
+      // cookies JSON comes from the request
+      AuthService.fixedEncryption(
+        Buffer.from(body.cookies, 'base64').toString()
       )
     );
 

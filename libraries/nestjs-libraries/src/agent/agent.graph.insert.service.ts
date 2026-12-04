@@ -10,8 +10,7 @@ import { agentTopics } from '@gitroom/nestjs-libraries/agent/agent.topics';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 
 const model = new ChatOpenAI({
-  ...textModelOptions('gpt-4o-2024-08-06'),
-  temperature: 0,
+  ...textModelOptions('gpt-6.2-sol'),
 });
 
 interface WorkflowChannelsState {

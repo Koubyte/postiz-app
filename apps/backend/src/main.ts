@@ -3,7 +3,7 @@ initializeSentry('backend', true);
 import compression from 'compression';
 
 import { loadSwagger } from '@gitroom/helpers/swagger/load.swagger';
-import { json } from 'express';
+import { json, raw } from 'express';
 import { Runtime } from '@temporalio/worker';
 Runtime.install({ shutdownSignals: [] });
 
@@ -71,6 +71,19 @@ async function start() {
     json({ limit: '50mb' })(req, res, next);
   });
 
+  // Meta delivers many comments in one automation webhook: the bytes are
+  // kept as they came, the signature is checked over them and only then they
+  // are parsed. Keep parsers wrapped like the one above: a json or urlencoded
+  // parser registered directly makes Nest skip its global one.
+  app.use('/public/automations', (req: any, res: any, next: any) => {
+    raw({ type: '*/*', limit: '5mb' })(req, res, (err?: any) => {
+      if (!err && Buffer.isBuffer(req.body)) {
+        req.rawBody = req.body;
+      }
+      next(err);
+    });
+  });
+
   app.use(cookieParser());
   app.use(compression());
   app.useGlobalFilters(new SubscriptionExceptionFilter());
@@ -83,6 +96,14 @@ async function start() {
 
   try {
     await app.listen(port);
+
+    // Keep idle connections open longer than the load balancer does (AWS ALB
+    // idle timeout is 900s). Node's default of 5s lets the backend close a
+    // connection the ALB is about to reuse, which the ALB returns as a 502.
+    const server = app.getHttpServer();
+    server.keepAliveTimeout = 905_000;
+    server.headersTimeout = 906_000;
+
     console.log('Backend started successfully on port ' + port);
 
     checkConfiguration(); // Do this last, so that users will see obvious issues at the end of the startup log without having to scroll up.
