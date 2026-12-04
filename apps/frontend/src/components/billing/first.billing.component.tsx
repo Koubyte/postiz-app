@@ -23,7 +23,7 @@ import {
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { useDubClickId } from '@gitroom/frontend/components/layout/dubAnalytics';
-import SafeImage from '@gitroom/react/helpers/safe.image';
+import { PlatformIcon } from '@gitroom/frontend/components/ui/platform.icon.component';
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
 import useCookie from 'react-use-cookie';
 import { LogoutComponent } from '@gitroom/frontend/components/layout/logout.component';
@@ -143,15 +143,7 @@ export const FirstBillingComponent = () => {
 
         <div className="flex" onClick={showYouTube}>
           <div className="tablet:mb-[32px] cursor-pointer mt-[32px] flex gap-[10px] items-center underline hover:font-[700]">
-            <div>
-              <SafeImage
-                className="text-[12px]"
-                src="/icons/platforms/youtube.svg"
-                width={22.5}
-                height={16}
-                alt="YouTube"
-              />
-            </div>
+            <PlatformIcon identifier="youtube" size={20} />
             <div>See the power of Postiz (click here)</div>
           </div>
         </div>
@@ -342,6 +334,7 @@ type FeatureItem = {
 
 export const useBillingFeatures = (tier: string) => {
   const t = useT();
+  const { automations } = useVariables();
   const features = useMemo(() => {
     const currentPricing = pricing[tier];
     const channelsOr = currentPricing.channel;
@@ -404,8 +397,15 @@ export const useBillingFeatures = (tier: string) => {
         prefix: currentPricing?.clipping_minutes,
       });
     }
+    if (automations && currentPricing?.automation_runs) {
+      list.push({
+        key: 'billing_automation_runs_per_month',
+        defaultValue: 'comment automation runs per month',
+        prefix: currentPricing?.automation_runs.toLocaleString(),
+      });
+    }
     return list;
-  }, [tier]);
+  }, [tier, automations]);
 
   const renderFeature = (feature: FeatureItem) => {
     const translatedText = t(feature.key, feature.defaultValue);

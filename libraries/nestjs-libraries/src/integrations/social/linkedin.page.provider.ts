@@ -12,6 +12,8 @@ import { Integration } from '@prisma/client';
 import { Plug } from '@gitroom/helpers/decorators/plug.decorator';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
+import { BadBody } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 
 @Rules(
   'LinkedIn can have maximum one attachment when selecting video, when choosing a carousel on LinkedIn minimum amount of attachment must be two, and only pictures, if uploading a video, LinkedIn can have only one attachment'
@@ -23,7 +25,10 @@ export class LinkedinPageProvider
   override identifier = 'linkedin-page';
   override name = 'LinkedIn Page';
   override isBetweenSteps = true;
+  pageRequiredToPost = true;
   override refreshWait = true;
+  // LinkedIn keeps 12 months of statistics, so the previous period loads too
+  analyticsPreviousPeriod = true;
   override maxConcurrentJob = 2; // LinkedIn Page has professional posting limits
   override scopes = [
     'openid',
@@ -135,6 +140,7 @@ export class LinkedinPageProvider
     };
   }
 
+  @DashboardFunction()
   async companies(accessToken: string) {
     const { elements, ...all } = await (
       await fetch(
@@ -186,6 +192,11 @@ export class LinkedinPageProvider
 
   async fetchPageInformation(accessToken: string, params: { page: string }) {
     const pageId = params.page;
+    // it goes into the url path: anything but an organization id (e.g.
+    // "../me") makes LinkedIn answer with another kind of id
+    if (!this.isPageId(String(pageId))) {
+      throw new Error('Invalid LinkedIn page');
+    }
     const data = await (
       await fetch(
         `https://api.linkedin.com/v2/organizations/${pageId}?projection=(id,localizedName,vanityName,logoV2(original~:playableStreams))`,
@@ -259,6 +270,12 @@ export class LinkedinPageProvider
       })
     ).json();
 
+    // without the member id every failed lookup would share one placeholder,
+    // and with it the tokens of every channel connected that way
+    if (!id) {
+      throw new Error('Could not load the LinkedIn profile');
+    }
+
     return {
       // namespaced placeholder so the in-between row never collides with the
       // personal LinkedIn channel row (same org + same member sub)
@@ -272,12 +289,31 @@ export class LinkedinPageProvider
     };
   }
 
+  // Organization ids are numeric, the member id and its placeholder are not.
+  isPageId(internalId: string) {
+    return /^\d+$/.test(internalId);
+  }
+
+  // A channel that never finished the page step still carries the member id
+  // (or its placeholder) from authenticate(), not an organization id.
+  private checkPageId(id: string, integration: Integration) {
+    if (integration?.inBetweenSteps || id.startsWith(`${this.identifier}_`)) {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        JSON.stringify({ id }),
+        'This channel is not linked to a LinkedIn page. Please finish connecting it and select a page.'
+      );
+    }
+  }
+
   override async post(
     id: string,
     accessToken: string,
     postDetails: PostDetails[],
     integration: Integration
   ): Promise<PostResponse[]> {
+    this.checkPageId(id, integration);
     return super.post(id, accessToken, postDetails, integration, 'company');
   }
 
@@ -289,6 +325,7 @@ export class LinkedinPageProvider
     postDetails: PostDetails[],
     integration: Integration
   ): Promise<PostResponse[]> {
+    this.checkPageId(id, integration);
     return super.postPending(
       id,
       accessToken,
@@ -317,13 +354,20 @@ export class LinkedinPageProvider
     );
   }
 
+  analyticsDays() {
+    return [7, 30, 90];
+  }
+
   async analytics(
     id: string,
     accessToken: string,
-    date: number
+    date: number,
+    offset = 0
   ): Promise<AnalyticsData[]> {
-    const endDate = dayjs().unix() * 1000;
-    const startDate = dayjs().subtract(date, 'days').unix() * 1000;
+    // offset moves the window back, its length stays `date` days
+    const end = dayjs().subtract(offset, 'days');
+    const endDate = end.unix() * 1000;
+    const startDate = end.subtract(date, 'days').unix() * 1000;
 
     const { elements }: { elements: Root[]; paging: any } = await (
       await fetch(
@@ -439,6 +483,11 @@ export class LinkedinPageProvider
         key as 'Page Views' | 'Organic Followers' | 'Paid Followers'
       ],
       percentageChange: 5,
+      // every count is per day (followers are the day's gains), engagement
+      // is the day's (clicks + likes + comments + shares) / impressions
+      ...(key === 'Engagement'
+        ? { average: true, ratio: true }
+        : { aggregation: 'sum' as const }),
     }));
   }
 
@@ -562,6 +611,8 @@ export class LinkedinPageProvider
         label,
         data,
         percentageChange: 0,
+        // engagement is a 0-1 ratio
+        ...(label === 'Engagement' ? { average: true, ratio: true } : {}),
       }));
 
     return result as any;

@@ -28,8 +28,8 @@ interface VariableContextInterface {
   disableXAnalytics: boolean;
   language: string;
   dub: boolean;
-  transloadit: string[];
   mediaProcessing: boolean;
+  automations?: boolean;
   sentryDsn: string;
   extensionId: string;
   googleAdsId?: string;
@@ -64,8 +64,8 @@ const VariableContext = createContext({
   disableXAnalytics: false,
   language: '',
   dub: false,
-  transloadit: [],
   mediaProcessing: false,
+  automations: false,
   sentryDsn: '',
   extensionId: '',
   recaptchaSiteKey: '',

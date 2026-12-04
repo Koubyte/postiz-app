@@ -28,6 +28,7 @@ import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/me
 import { GetPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.dto';
 import { ChangePostStatusDto } from '@gitroom/nestjs-libraries/dtos/posts/change.post.status.dto';
 import { UpdatePostSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.settings.dto';
+import { UpdatePostAttachmentsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.attachments.dto';
 import {
   AuthorizationActions,
   Sections,
@@ -37,6 +38,7 @@ import { VideoFunctionDto } from '@gitroom/nestjs-libraries/dtos/videos/video.fu
 import { UploadDto } from '@gitroom/nestjs-libraries/dtos/media/upload.dto';
 import { GetMediaDto } from '@gitroom/nestjs-libraries/dtos/media/get.media.dto';
 import { ClippingDto } from '@gitroom/nestjs-libraries/dtos/clipping/clipping.dto';
+import { ConnectLinkDto } from '@gitroom/nestjs-libraries/dtos/integrations/connect.link.dto';
 import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
 import { GetNotificationsDto } from '@gitroom/nestjs-libraries/dtos/notifications/get.notifications.dto';
@@ -154,9 +156,10 @@ export class PublicIntegrationsController {
       {
         ...rawBody,
         // a date per channel is a dashboard feature, the public API keeps one
-        // date for the whole request
+        // date for the whole request. Automations are not part of the public
+        // API yet.
         posts: Array.isArray(rawBody?.posts)
-          ? rawBody.posts.map((post: any) => omit(post, 'date'))
+          ? rawBody.posts.map((post: any) => omit(post, 'date', 'automationId'))
           : rawBody?.posts,
       },
       org.id,
@@ -228,6 +231,26 @@ export class PublicIntegrationsController {
       : 'API';
 
     return this._postsService.createPost(org.id, body, creationMethod);
+  }
+
+  @Get('/posts/:id')
+  async getEditablePost(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    const value = await this._postsService.getPost(org.id, id);
+    return {
+      group: value.group,
+      integration: value.integration,
+      settings: value.settings,
+      tags: ((value.posts[0] as any)?.tags || []).map(({ tag }: any) => ({ value: tag.id, label: tag.name })),
+      posts: value.posts.map((post) => ({
+        id: post.id, content: post.content, image: post.image,
+        publishDate: post.publishDate, state: post.state,
+        delay: post.delay, intervalInDays: post.intervalInDays,
+        integration: post.integration,
+      })),
+    };
   }
 
   @Delete('/posts/:id')
@@ -382,7 +405,18 @@ export class PublicIntegrationsController {
         await integrationProvider.generateAuthUrl();
 
       if (refresh) {
-        await ioRedis.set(`refresh:${state}`, refresh, 'EX', 3600);
+        // The callback matches the channel by its provider account id, while
+        // API callers only know the integration id.
+        const existing = await this._integrationService.getIntegrationById(
+          org.id,
+          refresh
+        );
+        await ioRedis.set(
+          `refresh:${state}`,
+          existing?.internalId || refresh,
+          'EX',
+          3600
+        );
       }
 
       await ioRedis.set(`organization:${state}`, org.id, 'EX', 3600);
@@ -391,6 +425,31 @@ export class PublicIntegrationsController {
       return { url };
     } catch (err) {
       throw new HttpException({ msg: 'Failed to generate auth URL' }, 500);
+    }
+  }
+
+  // Unlike /social/:integration, the URL is a Postiz page: the person reads
+  // what connecting the channel means before they are sent to the platform.
+  // The channel limit is checked again when they continue from that page
+  @Post('/integrations/connect')
+  @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
+  async createConnectLink(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: ConnectLinkDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    try {
+      return await this._integrationService.createConnectLink(
+        org.id,
+        body.integration,
+        body.redirectUrl
+      );
+    } catch (err) {
+      // Refused integrations keep this route's { msg } error shape
+      if (err instanceof HttpException) {
+        throw new HttpException({ msg: err.message }, err.getStatus());
+      }
+      throw err;
     }
   }
 
@@ -629,6 +688,21 @@ export class PublicIntegrationsController {
       org.id,
       id,
       body.settings,
+      'API'
+    );
+  }
+
+  @Put('/posts/:id/attachments')
+  async updatePostAttachments(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: UpdatePostAttachmentsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postsService.updatePostAttachments(
+      org.id,
+      id,
+      body.attachments,
       'API'
     );
   }

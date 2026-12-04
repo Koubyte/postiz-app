@@ -1,12 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import OpenAI from 'openai';
+import { createTextClient, createImageClient } from './text-provider';
 import { shuffle } from 'lodash';
 import { zodResponseFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY || 'sk-proj-',
-});
+const openai = createTextClient();
+const imageClient = createImageClient();
 
 const PicturePrompt = z.object({
   prompt: z.string(),
@@ -42,7 +41,7 @@ export class OpenaiService {
     const { clips } = (
       await openai.chat.completions.parse(
         {
-          model: 'gpt-4.1',
+          model: 'gpt-6.2-sol',
           messages: [
             {
               role: 'system',
@@ -79,12 +78,16 @@ Clips must not overlap. Write the title and the post in this language, whatever 
     // gpt-image models always return base64 (b64_json) and do not accept the
     // `response_format` parameter, unlike the deprecated dall-e-3.
     const generate = (
-      await openai.images.generate({
+      await imageClient.images.generate({
         prompt,
         model: 'chatgpt-image-latest',
         size: isVertical ? '1024x1536' : '1024x1024',
       })
     ).data[0];
+
+    if (!generate?.b64_json) {
+      throw new Error('Image generation returned no image data');
+    }
 
     return generate.b64_json;
   }
@@ -93,7 +96,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
     return (
       (
         await openai.chat.completions.parse({
-          model: 'gpt-4.1',
+          model: 'gpt-6.2-sol',
           messages: [
             {
               role: 'system',
@@ -114,7 +117,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
     return (
       (
         await openai.chat.completions.parse({
-          model: 'gpt-4.1',
+          model: 'gpt-6.2-sol',
           messages: [
             {
               role: 'system',
@@ -132,41 +135,32 @@ Clips must not overlap. Write the title and the post in this language, whatever 
   }
 
   async generatePosts(content: string) {
+    // gpt-6 models do not accept the `n` parameter, so each of the 5
+    // variations of a prompt is its own request
     const posts = (
-      await Promise.all([
-        openai.chat.completions.create({
-          messages: [
-            {
-              role: 'assistant',
-              content:
-                'Generate a Twitter post from the content without emojis in the following JSON format: { "post": string } put it in an array with one element',
-            },
-            {
-              role: 'user',
-              content: content!,
-            },
-          ],
-          n: 5,
-          temperature: 1,
-          model: 'gpt-4.1',
-        }),
-        openai.chat.completions.create({
-          messages: [
-            {
-              role: 'assistant',
-              content:
-                'Generate a thread for social media in the following JSON format: Array<{ "post": string }> without emojis',
-            },
-            {
-              role: 'user',
-              content: content!,
-            },
-          ],
-          n: 5,
-          temperature: 1,
-          model: 'gpt-4.1',
-        }),
-      ])
+      await Promise.all(
+        [
+          'Generate a Twitter post from the content without emojis in the following JSON format: { "post": string } put it in an array with one element',
+          'Generate a thread for social media in the following JSON format: Array<{ "post": string }> without emojis',
+        ].flatMap((prompt) =>
+          [...new Array(5)].map(() =>
+            openai.chat.completions.create({
+              messages: [
+                {
+                  role: 'assistant',
+                  content: prompt,
+                },
+                {
+                  role: 'user',
+                  content: content!,
+                },
+              ],
+              temperature: 1,
+              model: 'gpt-6.2-sol',
+            })
+          )
+        )
+      )
     ).flatMap((p) => p.choices);
 
     return shuffle(
@@ -202,7 +196,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
           content,
         },
       ],
-      model: 'gpt-4.1',
+      model: 'gpt-6.2-sol',
     });
 
     const { content: articleContent } = websiteContent.choices[0].message;
@@ -222,7 +216,10 @@ Clips must not overlap. Write the title and the post in this language, whatever 
     const posts =
       (
         await openai.chat.completions.parse({
-          model: 'gpt-4.1',
+          model: 'gpt-6.2-sol',
+          // at the default effort the model spends around 40 seconds checking
+          // the lengths, low keeps them right in about a third of the time
+          reasoning_effort: 'low',
           messages: [
             {
               role: 'system',
@@ -255,7 +252,8 @@ Clips must not overlap. Write the title and the post in this language, whatever 
               return (
                 (
                   await openai.chat.completions.parse({
-                    model: 'gpt-4.1',
+                    model: 'gpt-6.2-sol',
+                    reasoning_effort: 'low',
                     messages: [
                       {
                         role: 'system',
@@ -291,7 +289,7 @@ Clips must not overlap. Write the title and the post in this language, whatever 
         const parse =
           (
             await openai.chat.completions.parse({
-              model: 'gpt-4.1',
+              model: 'gpt-6.2-sol',
               messages: [
                 {
                   role: 'system',
@@ -311,6 +309,8 @@ Clips must not overlap. Write the title and the post in this language, whatever 
                         voiceText: z.string(),
                       })
                     )
+                    .min(3)
+                    .max(5)
                     .describe('an array of slides'),
                 }),
                 'slides'

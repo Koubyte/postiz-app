@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpException,
   Param,
   Post,
   Query,
@@ -61,11 +62,19 @@ export class MediaController {
       return false;
     }
 
-    return {
-      output:
-        'data:image/png;base64,' +
-        (await this._mediaService.generateImage(prompt, org, isPicturePrompt)),
-    };
+    try {
+      return {
+        output:
+          'data:image/png;base64,' +
+          (await this._mediaService.generateImage(prompt, org, isPicturePrompt)),
+      };
+    } catch (err) {
+      // the last credit went to a request that was running at the same moment
+      if (err instanceof HttpException && err.getStatus() === 402) {
+        return false;
+      }
+      throw err;
+    }
   }
 
   @Post('/generate-image-with-prompt')
@@ -111,6 +120,19 @@ export class MediaController {
     if (!name) {
       return false;
     }
+
+    // the uploader only sends the bare object name the bucket upload returned,
+    // anything else would make the stored path point outside the bucket
+    if (
+      !process.env.CLOUDFLARE_BUCKET_URL ||
+      typeof name !== 'string' ||
+      /[\\/]/.test(name) ||
+      name === '.' ||
+      name === '..'
+    ) {
+      throw new BadRequestException('Invalid file name');
+    }
+
     return this._mediaService.saveFile(
       org.id,
       name,
